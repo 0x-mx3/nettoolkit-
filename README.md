@@ -33,7 +33,7 @@ Some commands also support multiple targets and exporting scan results to JSON, 
 Clone the repository:
 
 ```bash
-git clone https://github.com/mohmad20081429-a11y/nettoolkit-.git
+git clone https://github.com/0x-mx3/nettoolkit-.git
 cd nettoolkit-
 ```
 
