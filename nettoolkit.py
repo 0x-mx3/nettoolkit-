@@ -37,6 +37,11 @@ Changelog:
 
 import argparse
 import csv
+import html
+import re
+import ssl
+import urllib.parse
+import urllib.request
 import ipaddress
 import json
 import os
@@ -80,15 +85,29 @@ def _require_auth(args):
 
 
 def _parse_ports(ports_str):
-    """'22,80,443' / '1-1024' / a mix of both -> sorted list of ints."""
+    """Parse and validate comma-separated ports and ranges."""
     ports = set()
+    if not ports_str or not ports_str.strip():
+        raise ValueError("port list cannot be empty")
     for part in ports_str.split(","):
         part = part.strip()
+        if not part:
+            raise ValueError("empty item in port list")
         if "-" in part:
-            start, end = part.split("-")
-            ports.update(range(int(start), int(end) + 1))
+            pieces = part.split("-")
+            if len(pieces) != 2:
+                raise ValueError(f"invalid port range: {part}")
+            start, end = (int(value) for value in pieces)
+            if not (1 <= start <= end <= 65535):
+                raise ValueError(f"invalid port range: {part} (valid range is 1-65535)")
+            ports.update(range(start, end + 1))
         else:
-            ports.add(int(part))
+            port = int(part)
+            if not 1 <= port <= 65535:
+                raise ValueError(f"invalid port: {port} (valid range is 1-65535)")
+            ports.add(port)
+        if len(ports) > 4096:
+            raise ValueError("too many ports; limit is 4096 per run")
     return sorted(ports)
 
 
@@ -119,30 +138,33 @@ def _save_report(rows, path):
         return
     ext = path.rsplit(".", 1)[-1].lower() if "." in path else ""
     if ext == "json":
-        with open(path, "w") as f:
-            json.dump(rows, f, indent=2)
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(rows, f, indent=2, ensure_ascii=False)
     elif ext == "csv":
-        with open(path, "w", newline="") as f:
-            w = csv.DictWriter(f, fieldnames=list(rows[0].keys()))
+        columns = list(dict.fromkeys(key for row in rows for key in row.keys()))
+        with open(path, "w", newline="", encoding="utf-8") as f:
+            w = csv.DictWriter(f, fieldnames=columns, extrasaction="ignore")
             w.writeheader()
             w.writerows(rows)
     elif ext in ("html", "htm"):
-        cols = list(rows[0].keys())
-        html = ["<html><head><meta charset='utf-8'>",
+        cols = list(dict.fromkeys(key for row in rows for key in row.keys()))
+        report_html = ["<html><head><meta charset='utf-8'>",
                 "<style>table{border-collapse:collapse;font-family:monospace}"
                 "td,th{border:1px solid #999;padding:4px 10px}"
                 "th{background:#222;color:#fff}</style></head><body>",
-                "<table><tr>" + "".join(f"<th>{c}</th>" for c in cols) + "</tr>"]
+                "<table><tr>" + "".join(f"<th>{html.escape(str(c))}</th>" for c in cols) + "</tr>"]
         for row in rows:
-            html.append("<tr>" + "".join(f"<td>{row[c]}</td>" for c in cols) + "</tr>")
-        html.append("</table></body></html>")
-        with open(path, "w") as f:
-            f.write("\n".join(html))
+            report_html.append("<tr>" + "".join(
+                f"<td>{html.escape(str(row.get(c, '')))}</td>" for c in cols
+            ) + "</tr>")
+        report_html.append("</table></body></html>")
+        with open(path, "w", encoding="utf-8") as f:
+            f.write("\n".join(report_html))
     else:
         # don't silently lose results just because the extension was wrong
         fallback = path + ".json"
-        with open(fallback, "w") as f:
-            json.dump(rows, f, indent=2)
+        with open(fallback, "w", encoding="utf-8") as f:
+            json.dump(rows, f, indent=2, ensure_ascii=False)
         print(f"[!] Didn't recognize '.{ext}', saved as json instead: {fallback}")
         return
     print(f"[*] Report saved -> {path}")
@@ -181,8 +203,19 @@ def cmd_subnet(args):
     print(f"Host bits:          {host_bits}")
     print(f"Total addresses:    {total:,}")
     print(f"Usable addresses:   {usable:,}")
-    print(f"First host:         {list(net.hosts())[0] if usable else '-'}")
-    print(f"Last host:          {list(net.hosts())[-1] if usable else '-'}")
+    if usable:
+        # Avoid materializing every address, which can exhaust memory on large IPv6 networks.
+        if net.version == 4 and net.prefixlen < 31:
+            first_host = net.network_address + 1
+            last_host = net.broadcast_address - 1
+        else:
+            first_host = net.network_address
+            last_host = net.broadcast_address
+        print(f"First host:         {first_host}")
+        print(f"Last host:          {last_host}")
+    else:
+        print("First host:         -")
+        print("Last host:          -")
 
 
 # ---------------------------------------------------------------------
@@ -234,6 +267,238 @@ def cmd_synscan(args):
 
     if args.output:
         _save_report(all_rows, args.output)
+
+
+# ---------------------------------------------------------------------
+# Service inventory / version hints (non-exploitative assessment)
+# ---------------------------------------------------------------------
+_COMMON_SERVICES = {
+    21: "FTP", 22: "SSH", 25: "SMTP", 53: "DNS", 80: "HTTP",
+    110: "POP3", 143: "IMAP", 139: "NetBIOS", 443: "HTTPS",
+    445: "SMB", 587: "SMTP submission", 993: "IMAPS", 995: "POP3S",
+    1433: "Microsoft SQL Server", 1521: "Oracle DB", 3306: "MySQL/MariaDB",
+    3389: "RDP", 5432: "PostgreSQL", 5900: "VNC", 6379: "Redis",
+    8080: "HTTP alternate", 8443: "HTTPS alternate",
+}
+
+_VERSION_PATTERNS = [
+    (r"OpenSSH[_/ ]([0-9][A-Za-z0-9._p+-]*)", "OpenSSH"),
+    (r"Apache/([0-9][0-9.]+)", "Apache httpd"),
+    (r"nginx/([0-9][0-9.]+)", "nginx"),
+    (r"Microsoft-IIS/([0-9][0-9.]+)", "Microsoft IIS"),
+    (r"lighttpd/([0-9][0-9.]+)", "lighttpd"),
+    (r"vsftpd\s+([0-9][0-9.]+)", "vsftpd"),
+    (r"ProFTPD\s+([0-9][0-9.]+)", "ProFTPD"),
+    (r"Exim\s+([0-9][0-9.]+)", "Exim"),
+    (r"Postfix", "Postfix"),
+    (r"OpenSSL[/ ]([0-9][A-Za-z0-9._+-]*)", "OpenSSL"),
+    (r"SimpleHTTP/([0-9][0-9.]+)", "Python SimpleHTTP"),
+    (r"Python/([0-9][0-9.]+)", "Python"),
+]
+
+
+def _identify_version(text):
+    for pattern, product in _VERSION_PATTERNS:
+        match = re.search(pattern, text or "", re.IGNORECASE)
+        if match:
+            version = match.group(1) if match.lastindex else "unknown"
+            return product, version
+    return None, None
+
+
+def _read_socket_text(sock, limit=4096):
+    try:
+        return sock.recv(limit).decode("utf-8", errors="replace")
+    except (socket.timeout, OSError):
+        return ""
+
+
+def _probe_service(target, port, timeout):
+    """Connect once, collect a service greeting or HTTP response, and close."""
+    result = {
+        "target": target, "port": port,
+        "service": _COMMON_SERVICES.get(port, "unknown"),
+        "state": "closed", "product": "", "version": "",
+        "server_header": "", "http_status": "", "tls": "",
+        "http_findings": [], "evidence": "",
+    }
+    sock = None
+    try:
+        sock = socket.create_connection((target, port), timeout=timeout)
+        sock.settimeout(timeout)
+        result["state"] = "open"
+        is_tls = port in (443, 465, 636, 993, 995, 8443)
+        if is_tls:
+            context = ssl.create_default_context()
+            context.check_hostname = False
+            context.verify_mode = ssl.CERT_NONE
+            server_name = None
+            try:
+                ipaddress.ip_address(target)
+            except ValueError:
+                server_name = target
+            sock = context.wrap_socket(sock, server_hostname=server_name)
+            result["tls"] = f"{sock.version() or 'TLS'}; cipher={sock.cipher()[0] if sock.cipher() else 'unknown'}"
+
+        if port in (80, 443, 3000, 5000, 5001, 7000, 8000, 8080, 8081, 8443, 8765, 8888, 9000, 9001, 9443):
+            host_header = target.replace("\r", "").replace("\n", "")
+            request = f"HEAD / HTTP/1.0\r\nHost: {host_header}\r\nUser-Agent: NetToolKit/1.2\r\nConnection: close\r\n\r\n"
+            sock.sendall(request.encode("ascii", errors="ignore"))
+            response = _read_socket_text(sock)
+            if response:
+                first_line = response.splitlines()[0] if response.splitlines() else ""
+                if first_line.startswith("HTTP/"):
+                    result["http_status"] = first_line
+                response_headers = {}
+                for line in response.splitlines()[1:]:
+                    if ":" in line:
+                        key, value = line.split(":", 1)
+                        response_headers[key.strip().lower()] = value.strip()
+                result["server_header"] = response_headers.get("server", "")[:200]
+                if response_headers.get("x-powered-by"):
+                    result["evidence"] += f"X-Powered-By: {response_headers['x-powered-by'][:150]} | "
+                # These are review hints, not proof of an exploitable vulnerability.
+                checks = [
+                    ("x-content-type-options", "X-Content-Type-Options header is missing"),
+                    ("content-security-policy", "Content-Security-Policy header is missing"),
+                    ("x-frame-options", "X-Frame-Options header is missing"),
+                    ("referrer-policy", "Referrer-Policy header is missing"),
+                ]
+                for header_name, message in checks:
+                    if header_name not in response_headers:
+                        result["http_findings"].append(message)
+                if is_tls and "strict-transport-security" not in response_headers:
+                    result["http_findings"].append("Strict-Transport-Security header is missing")
+                if result["server_header"]:
+                    result["http_findings"].append("Server response header is disclosed (information exposure; context-dependent)")
+                result["evidence"] += first_line[:200]
+        else:
+            greeting = _read_socket_text(sock, 2048).strip()
+            result["evidence"] = greeting[:300]
+
+        identification_text = " ".join((result["server_header"], result["evidence"]))
+        product, version = _identify_version(identification_text)
+        if product:
+            result["product"] = product
+            result["version"] = version
+        elif result["server_header"]:
+            result["product"] = result["server_header"].split("/")[0][:80]
+        elif result["evidence"].startswith("SSH-"):
+            result["product"] = "SSH service (version string not recognized)"
+        return result
+    except (socket.timeout, TimeoutError):
+        result["state"] = "filtered_or_timeout"
+        result["evidence"] = "Connection timed out"
+        return result
+    except ConnectionRefusedError:
+        result["state"] = "closed"
+        return result
+    except ssl.SSLError as exc:
+        result["state"] = "open_tls_error"
+        result["evidence"] = str(exc)[:200]
+        return result
+    except OSError as exc:
+        result["state"] = "unreachable_or_error"
+        result["evidence"] = str(exc)[:200]
+        return result
+    finally:
+        if sock is not None:
+            try:
+                sock.close()
+            except OSError:
+                pass
+
+
+def _nvd_candidates(product, version, timeout=10, limit=5):
+    """Return unverified NVD search candidates; this does not prove exploitability."""
+    if not product or not version:
+        return []
+    query = f"{product} {version}"
+    params = urllib.parse.urlencode({"keywordSearch": query, "resultsPerPage": limit})
+    url = "https://services.nvd.nist.gov/rest/json/cves/2.0?" + params
+    request = urllib.request.Request(
+        url, headers={"User-Agent": "NetToolKit/1.2 security-research"}
+    )
+    with urllib.request.urlopen(request, timeout=timeout) as response:
+        data = json.loads(response.read().decode("utf-8"))
+    candidates = []
+    for item in data.get("vulnerabilities", []):
+        cve = item.get("cve", {})
+        descriptions = cve.get("descriptions", [])
+        description = next(
+            (entry.get("value", "") for entry in descriptions if entry.get("lang") == "en"),
+            "No English description available.",
+        )
+        severity = "Unknown"
+        metrics = cve.get("metrics", {})
+        for metric_key in ("cvssMetricV40", "cvssMetricV31", "cvssMetricV30", "cvssMetricV2"):
+            entries = metrics.get(metric_key, [])
+            if entries:
+                cvss = entries[0].get("cvssData", {})
+                severity = cvss.get("baseSeverity") or str(cvss.get("baseScore", "Unknown"))
+                break
+        candidates.append({
+            "cve": cve.get("id", "Unknown"),
+            "severity": severity,
+            "description": description[:350],
+            "source": "NVD keyword search; verify affected CPE/version ranges manually",
+        })
+    return candidates
+
+
+def cmd_serviceaudit(args):
+    _require_auth(args)
+    if not (0.2 <= args.timeout <= 15):
+        sys.exit("[!] Timeout must be between 0.2 and 15 seconds.")
+    try:
+        ports = _parse_ports(args.ports)
+    except (ValueError, TypeError) as exc:
+        sys.exit(f"[!] Invalid ports: {exc}")
+    print(f"[*] Service inventory for {args.target} ({len(ports)} TCP ports)")
+    rows = []
+    for port in ports:
+        row = _probe_service(args.target, port, args.timeout)
+        rows.append(row)
+        state = row["state"]
+        summary = row["product"]
+        if row["version"]:
+            summary += " " + row["version"]
+        if row["server_header"] and not summary:
+            summary = row["server_header"]
+        if row["http_status"]:
+            summary += (" | " if summary else "") + row["http_status"]
+        if row["tls"]:
+            summary += (" | " if summary else "") + row["tls"]
+        print(f"  {args.target}:{port:<5} {state:<20} {summary or row['service']}")
+        for finding in row.get("http_findings", []):
+            print(f"      [review] {finding}")
+
+    if args.cve_lookup:
+        print("\n[*] Looking up possible CVE references in the NVD (online lookup).")
+        print("[!] Results are candidates only; product/version matching and affected ranges need manual verification.")
+        seen = set()
+        for row in rows:
+            key = (row["product"], row["version"])
+            if row["state"] != "open" or not all(key) or key in seen:
+                continue
+            seen.add(key)
+            try:
+                candidates = _nvd_candidates(*key, timeout=args.timeout, limit=args.max_cves)
+                row["cve_candidates"] = candidates
+                print(f"\n  {key[0]} {key[1]}:")
+                if not candidates:
+                    print("    No candidates returned by the NVD keyword search.")
+                for cve in candidates:
+                    print(f"    {cve['cve']} [{cve['severity']}] {cve['description']}")
+            except Exception as exc:
+                print(f"    [!] NVD lookup failed for {key[0]} {key[1]}: {exc}")
+            # NVD rate-limits unauthenticated requests; avoid rapid repeated queries.
+            if len(seen) > 1:
+                time.sleep(6)
+
+    if args.output:
+        _save_report(rows, args.output)
+    print("\n[*] Finished. An open port or version match is not, by itself, proof of a vulnerability.")
 
 
 # ---------------------------------------------------------------------
@@ -314,6 +579,7 @@ def cmd_pingsweep(args):
 # banner grab (plain socket, no raw packets needed)
 # ---------------------------------------------------------------------
 def cmd_banner(args):
+    _require_auth(args)
     print(f"[*] Grabbing banner from {args.target}:{args.port} ...")
     try:
         with socket.create_connection((args.target, args.port), timeout=args.timeout) as sock:
@@ -486,7 +752,7 @@ def _add_auth_flag(sp):
 def build_parser():
     p = argparse.ArgumentParser(
         prog="nettoolkit.py",
-        description="Offensive TCP/IP toolkit for authorized pentesting/bug bounty work.")
+        description="TCP/IP assessment toolkit for authorized security testing.")
     sub = p.add_subparsers(dest="command", required=True)
 
     sp = sub.add_parser("subnet", help="subnet math (CIDR breakdown)")
@@ -501,6 +767,18 @@ def build_parser():
     sp.add_argument("-o", "--output", help="save results: .json / .csv / .html")
     _add_auth_flag(sp)
     sp.set_defaults(func=cmd_synscan)
+
+    sp = sub.add_parser("serviceaudit", help="identify exposed TCP services and version hints")
+    sp.add_argument("target", help="single authorized IP address or hostname")
+    sp.add_argument("-p", "--ports", default="21,22,25,80,443,445,3306,3389,5432,8080,8443",
+                    help="comma-separated ports/ranges (max 4096 ports)")
+    sp.add_argument("-t", "--timeout", type=float, default=2.0)
+    sp.add_argument("-o", "--output", help="save results: .json / .csv / .html")
+    sp.add_argument("--cve-lookup", action="store_true",
+                    help="query NVD for possible CVE references; results require manual verification")
+    sp.add_argument("--max-cves", type=int, default=5, choices=range(1, 11), metavar="1-10")
+    _add_auth_flag(sp)
+    sp.set_defaults(func=cmd_serviceaudit)
 
     sp = sub.add_parser("xmasscan", help="Xmas scan (FIN+PSH+URG)")
     sp.add_argument("target")
@@ -530,6 +808,7 @@ def build_parser():
     sp.add_argument("target")
     sp.add_argument("port", type=int)
     sp.add_argument("-t", "--timeout", type=float, default=3.0)
+    _add_auth_flag(sp)
     sp.set_defaults(func=cmd_banner)
 
     sp = sub.add_parser("route", help="show the routing table")
