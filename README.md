@@ -22,7 +22,7 @@ It is still a work in progress. I use it to practise networking concepts, check 
 | `ftpcheck` | Checks whether an FTP server accepts anonymous login. |
 | `arpspoof` | Demonstrates ARP spoofing on a local lab network. |
 
-The `synscan` and `udpscan` commands can read targets from a text file. Scan results can be exported as JSON, CSV, or HTML where the command supports reporting.
+The `synscan` and `udpscan` commands can read targets from a text file. Several scan commands can also save their results as JSON, CSV, or HTML reports.
 
 ## Service checks
 
@@ -34,7 +34,7 @@ The `serviceaudit` command is useful when I want a quick view of what is listeni
 - report TLS details for supported TLS ports;
 - optionally search the NVD for possible CVE references based on the detected product and version.
 
-The CVE results are only leads for further research. A keyword match does not confirm that a host is vulnerable. Check the product, exact version, configuration, and the affected-version range before drawing a conclusion. Missing HTTP headers are also review notes, not proof of an exploitable issue.
+The CVE results are only leads for further research. A keyword match does not confirm that a host is vulnerable. Check the product, exact version, configuration, and affected-version range before drawing a conclusion. Missing HTTP headers are also review notes, not proof of an exploitable issue.
 
 ## Installation
 
@@ -85,10 +85,16 @@ Review selected services on an authorised lab host and save the results:
 python3 nettoolkit.py serviceaudit <lab-host> -p 21,22,80,443 -o audit.json --i-have-authorization
 ```
 
-Run a SYN scan against an authorised lab host and export the results:
+Search the NVD for possible CVE references as part of the service review:
 
 ```bash
-sudo python3 nettoolkit.py synscan <lab-host> -p 22,80,443 -o scan.json --i-have-authorization
+python3 nettoolkit.py serviceaudit <lab-host> -p 21,22,80,443 --cve-lookup --max-cves 5 -o audit-with-cve.json --i-have-authorization
+```
+
+Run a SYN scan against an authorised lab host and save the results:
+
+```bash
+sudo python3 nettoolkit.py synscan <lab-host> -p 22,80,443 -o syn-results.csv --i-have-authorization
 ```
 
 For the full list of options for any command, add `-h` after the command name. For example:
@@ -97,17 +103,18 @@ For the full list of options for any command, add `-h` after the command name. F
 python3 nettoolkit.py synscan -h
 ```
 
-## Reports
+## Saving reports
 
-Use `-o` to save results in one of the supported formats:
+Use `-o` with `serviceaudit`, `synscan`, `xmasscan`, `udpscan`, or `pingsweep` to save the results collected by that command. The file extension selects the format: `.json`, `.csv`, or `.html`.
 
-```text
--o results.json
--o results.csv
--o results.html
+For example, these commands save the service review as JSON and the SYN scan results as HTML:
+
+```bash
+python3 nettoolkit.py serviceaudit <lab-host> -p 22,80,443 -o services.json --i-have-authorization
+sudo python3 nettoolkit.py synscan <lab-host> -p 22,80,443 -o syn-scan.html --i-have-authorization
 ```
 
-The report contains the information collected by the command. It does not turn a service response, version string, or missing header into a confirmed vulnerability finding.
+The report contains the data collected by the command. It does not turn a service response, version string, or missing header into a confirmed vulnerability finding. `serviceaudit` can include possible NVD CVE references when `--cve-lookup` is selected; those references still need manual verification.
 
 ## A note about testing
 
