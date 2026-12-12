@@ -1,94 +1,106 @@
-# nettoolkit
+# NetToolKit
 
-A small offensive-recon CLI I put together while studying TCP/IP for pentesting / bug bounty work. Instead of juggling ten different one-liners (`nmap`, `arpspoof`, raw `scapy` snippets...), it wraps the classic techniques — SYN/Xmas/UDP scanning, ICMP sweeps, ARP spoofing, DNS zone transfer, packet fragmentation, basic SMB/FTP checks — into one tool.
+A Python toolkit for network testing and basic pentesting tasks.
 
-Defensive/blue-team side (ARP spoof detection, basic scan detection) is planned for a v2 — not in here yet.
+I started working on NetToolKit while learning more about TCP/IP and network security. I wanted to put some of the things I was learning into practice instead of relying on separate commands and scripts every time I needed to test something.
 
-## ⚠️ Read before you run anything
+The project is still evolving, but the current version brings several network testing features together in one CLI tool.
 
-Almost every command here talks to a target without its owner's software asking it to — that's the definition of scanning/intrusion, no matter how "light" it feels. **Only point this at:**
+## What it can do
 
-- hosts/networks you own, **or**
-- a scope you have **written permission** to test (bug bounty program, CTF box, client engagement with signed authorization, etc.)
+Here are the features currently included:
 
-You are the one responsible for how you use this, not the tool. Every intrusive command requires an explicit `--i-have-authorization` flag — it's not real protection, just a speed bump and a reminder.
-
-## Features
-
-| Command | What it does |
+| Command | Description |
 |---|---|
-| `subnet` | CIDR breakdown — network/broadcast address, usable hosts, etc. |
-| `synscan` | Half-open SYN scan, with a TTL/window-size based OS guess |
-| `xmasscan` | Xmas scan (FIN+PSH+URG) for stealthier probing |
-| `udpscan` | UDP port scan, reads ICMP unreachables to tell closed vs filtered |
-| `pingsweep` | ICMP sweep across a CIDR range to find live hosts |
-| `banner` | Grabs a service banner over a plain TCP connection |
-| `route` | Prints the current routing table |
-| `axfr` | Attempts a DNS zone transfer (AXFR) |
-| `fragtest` | Sends a fragmented UDP payload — useful for testing how inspection devices reassemble traffic |
-| `smbcheck` | Checks whether SMB allows anonymous/null-session access |
-| `ftpcheck` | Checks whether FTP allows anonymous login |
-| `arpspoof` | ARP spoofs between a victim and a gateway (local MITM) |
+| `subnet` | Calculate network information from a CIDR address. |
+| `synscan` | Perform TCP SYN port scans. |
+| `xmasscan` | Perform TCP Xmas scans. |
+| `udpscan` | Check UDP ports and their responses. |
+| `pingsweep` | Discover responsive hosts in a network range. |
+| `banner` | Retrieve basic service banners. |
+| `route` | Display the system routing table. |
+| `axfr` | Test DNS zone transfer configuration. |
+| `fragtest` | Test packet fragmentation handling in an authorized lab. |
+| `smbcheck` | Check SMB anonymous access. |
+| `ftpcheck` | Check FTP anonymous access. |
+| `arpspoof` | Demonstrate ARP spoofing in an isolated lab. |
 
-`synscan` and `udpscan` also accept `--targets-file` for scanning a list of hosts instead of one, and `-o report.json` / `-o report.csv` / `-o report.html` to export results.
+Some commands also support multiple targets and exporting scan results to JSON, CSV, or HTML.
 
 ## Installation
 
-```bash
-git clone https://github.com/<your-username>/nettoolkit.git
-cd nettoolkit
-pip install scapy dnspython --break-system-packages
-```
-
-Most commands build raw packets, so they need root:
+Clone the repository:
 
 ```bash
-sudo python3 nettoolkit.py <command> ...
+git clone https://github.com/mohmad20081429-a11y/nettoolkit-.git
+cd nettoolkit-
 ```
 
-## Usage examples
+Install the required dependencies:
 
 ```bash
-# subnet math — no root needed
-python3 nettoolkit.py subnet 10.10.50.17/24
-
-# half-open SYN scan with an OS guess, exported to JSON
-sudo python3 nettoolkit.py synscan 10.10.10.10 -p 1-1024 --i-have-authorization -o results.json
-
-# scan a list of hosts from a file
-sudo python3 nettoolkit.py synscan --targets-file hosts.txt -p 22,80,443 --i-have-authorization
-
-# UDP scan of common services
-sudo python3 nettoolkit.py udpscan 10.10.10.10 -p 53,69,123,161 --i-have-authorization
-
-# find live hosts on a /24
-sudo python3 nettoolkit.py pingsweep 192.168.1.0/24 --i-have-authorization
-
-# check for SMB null sessions
-python3 nettoolkit.py smbcheck 10.10.10.10 --i-have-authorization
-
-# ARP spoof (local LAN MITM)
-sudo python3 nettoolkit.py arpspoof --victim 192.168.1.10 --gateway 192.168.1.1 \
-    --iface eth0 --i-have-authorization
+pip install scapy dnspython
 ```
 
-Run `python3 nettoolkit.py <command> -h` for the full option list of any command.
+Some operations require elevated privileges because they work with raw network packets.
 
-## Roadmap
+## Getting started
 
-- [ ] v2: blue-team side — ARP spoof detection, basic SYN-flood/scan detection
-- [ ] OS fingerprint database beyond the current TTL/window heuristic
-- [ ] Dockerized lab target for safe local testing
+For basic subnet calculations:
+
+```bash
+python3 nettoolkit.py subnet 192.168.1.10/24
+```
+
+To see the available options for a command:
+
+```bash
+python3 nettoolkit.py synscan -h
+```
+
+For network testing, only use systems you own or have explicit permission to assess. Keep intrusive testing inside an authorized scope or an isolated lab.
+
+## Current status
+
+This is my first public release (v1.1).
+
+I'm still working on improving the code, testing edge cases, and making the output more useful.
+
+There are probably things that can be done better, and I'm open to feedback and suggestions.
+
+## What's next?
+
+A few things I'd like to work on in future versions:
+
+- Add basic ARP spoofing detection.
+- Add basic network scan detection.
+- Improve OS fingerprinting.
+- Make the output and reporting more consistent.
+- Build a small Docker-based lab for testing.
 
 ## Changelog
 
-- **v1.1** — report export (json/csv/html), OS guess on `synscan`, SMB/FTP anonymous-access checks, multi-target input via file, authorization flag on every intrusive command
-- **v1.0** — first working version: subnet calc, SYN/Xmas/UDP scan, ping sweep, banner grab, route table, AXFR attempt, frag test, ARP spoof
+**v1.1**
+- Added JSON, CSV, and HTML report exports.
+- Added basic OS guessing to SYN scans.
+- Added SMB and FTP anonymous-access checks.
+- Added support for reading multiple targets from a file.
+- Added authorization checks for intrusive commands.
+
+**v1.0**
+- Initial implementation of the network testing commands.
 
 ## Disclaimer
 
-Built for learning and for authorized security testing only (bug bounty scopes, CTFs, personal lab, or engagements with signed authorization). The author is not responsible for misuse.
+NetToolKit is a learning project. It is intended for authorized security testing, personal labs, and educational use.
+
+Do not use it against networks or systems without permission.
 
 ## Author
 
-Mohammed — Web Penetration Tester | Bug Bounty Hunter | CTF Player | Aspiring Red Teamer
+**Mohammed**
+
+Web Penetration Testing | Bug Bounty | CTFs | Network Security
+
+GitHub: [@mohmad20081429-a11y](https://github.com/mohmad20081429-a11y)
+
