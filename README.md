@@ -1,32 +1,40 @@
 # NetToolKit
 
-A Python toolkit for network testing and basic pentesting tasks.
+NetToolKit is a Python command-line project I built while learning more about TCP/IP and penetration testing. I wanted one place for some of the network checks I kept practising, rather than having a different small script for every task.
 
-I started working on NetToolKit while learning more about TCP/IP and network security. I wanted to put some of the things I was learning into practice instead of relying on separate commands and scripts every time I needed to test something.
+It is still a work in progress. I use it to practise networking concepts, check how services identify themselves, and keep the results from authorised lab work in one place.
 
-The project is still evolving, but the current version brings several network testing features together in one CLI tool.
+## What it does
 
-## What it can do
-
-
-Here are the features currently included:
-
-| Command | Description |
+| Command | What it does |
 |---|---|
-| `subnet` | Calculate network information from a CIDR address. |
-| `synscan` | Perform TCP SYN port scans. |
-| `xmasscan` | Perform TCP Xmas scans. |
-| `udpscan` | Check UDP ports and their responses. |
-| `pingsweep` | Discover responsive hosts in a network range. |
-| `banner` | Retrieve basic service banners. |
-| `route` | Display the system routing table. |
-| `axfr` | Test DNS zone transfer configuration. |
-| `fragtest` | Test packet fragmentation handling in an authorized lab. |
-| `smbcheck` | Check SMB anonymous access. |
-| `ftpcheck` | Check FTP anonymous access. |
-| `arpspoof` | Demonstrate ARP spoofing in an isolated lab. |
+| `subnet` | Shows network details for an IPv4 or IPv6 CIDR range. |
+| `synscan` | Performs a TCP SYN scan and gives a basic OS guess from the response. |
+| `serviceaudit` | Checks selected TCP ports, collects service/version hints, and reviews a few HTTP response headers. |
+| `xmasscan` | Performs a TCP Xmas scan. |
+| `udpscan` | Checks selected UDP ports and reports the responses it receives. |
+| `pingsweep` | Checks which addresses in a CIDR range respond to ICMP. |
+| `banner` | Connects to a service and displays the response it receives. |
+| `route` | Displays the local routing table. |
+| `axfr` | Checks whether a DNS server allows a zone transfer. |
+| `fragtest` | Sends a fragmented UDP packet for testing in an authorised lab. |
+| `smbcheck` | Checks whether SMB allows an anonymous share listing. |
+| `ftpcheck` | Checks whether an FTP server accepts anonymous login. |
+| `arpspoof` | Demonstrates ARP spoofing on a local lab network. |
 
-Some commands also support multiple targets and exporting scan results to JSON, CSV, or HTML.
+The `synscan` and `udpscan` commands can read targets from a text file. Scan results can be exported as JSON, CSV, or HTML where the command supports reporting.
+
+## Service checks
+
+The `serviceaudit` command is useful when I want a quick view of what is listening on a host. It can:
+
+- identify common services by port;
+- collect service banners and version strings when they are exposed;
+- check a few common HTTP security headers;
+- report TLS details for supported TLS ports;
+- optionally search the NVD for possible CVE references based on the detected product and version.
+
+The CVE results are only leads for further research. A keyword match does not confirm that a host is vulnerable. Check the product, exact version, configuration, and the affected-version range before drawing a conclusion. Missing HTTP headers are also review notes, not proof of an exploitable issue.
 
 ## Installation
 
@@ -37,71 +45,85 @@ git clone https://github.com/0x-mx3/nettoolkit-.git
 cd nettoolkit-
 ```
 
-Install the required dependencies:
+Install the Python dependencies:
 
 ```bash
-pip install scapy dnspython
+python3 -m pip install scapy dnspython
 ```
 
-Some operations require elevated privileges because they work with raw network packets.
+`scapy` is loaded only by commands that need packet handling. The DNS zone-transfer check uses `dnspython`. The SMB check also needs the system `smbclient` utility; on Kali it can be installed with:
 
-## Getting started
+```bash
+sudo apt install smbclient
+```
 
-For basic subnet calculations:
+Some packet-based commands need elevated privileges to use raw sockets. Run the script with `sudo` only when the selected command requires it and you are working in an authorised lab.
+
+## A few examples
+
+Show the available commands:
+
+```bash
+python3 nettoolkit.py --help
+```
+
+Calculate subnet information:
 
 ```bash
 python3 nettoolkit.py subnet 192.168.1.10/24
 ```
 
-To see the available options for a command:
+See the options for the service inventory command:
+
+```bash
+python3 nettoolkit.py serviceaudit --help
+```
+
+Review selected services on an authorised lab host and save the results:
+
+```bash
+python3 nettoolkit.py serviceaudit <lab-host> -p 21,22,80,443 -o audit.json --i-have-authorization
+```
+
+Run a SYN scan against an authorised lab host and export the results:
+
+```bash
+sudo python3 nettoolkit.py synscan <lab-host> -p 22,80,443 -o scan.json --i-have-authorization
+```
+
+For the full list of options for any command, add `-h` after the command name. For example:
 
 ```bash
 python3 nettoolkit.py synscan -h
 ```
 
-For network testing, only use systems you own or have explicit permission to assess. Keep intrusive testing inside an authorized scope or an isolated lab.
+## Reports
 
-## Current status
+Use `-o` to save results in one of the supported formats:
 
-This is my first public release (v1.1).
+```text
+-o results.json
+-o results.csv
+-o results.html
+```
 
-I'm still working on improving the code, testing edge cases, and making the output more useful.
+The report contains the information collected by the command. It does not turn a service response, version string, or missing header into a confirmed vulnerability finding.
 
-There are probably things that can be done better, and I'm open to feedback and suggestions.
+## A note about testing
 
-## What's next?
+Only use NetToolKit on systems you own or have clear permission to test. For bug bounty work, stay within the programme's written scope and rules. Keep packet tests and ARP demonstrations inside an isolated lab unless you have explicit authorisation for the environment.
 
-A few things I'd like to work on in future versions:
+The `--i-have-authorization` option is a reminder in the CLI. It is not a permission check and does not grant authorisation.
 
-- Add basic ARP spoofing detection.
-- Add basic network scan detection.
-- Improve OS fingerprinting.
-- Make the output and reporting more consistent.
-- Build a small Docker-based lab for testing.
+## Current work
 
-## Changelog
+I'm continuing to improve the service identification, make the output easier to read, and test how the commands behave in my own lab. There are still limitations, especially when a service does not expose a banner or when a network device filters or changes responses.
 
-**v1.1**
-- Added JSON, CSV, and HTML report exports.
-- Added basic OS guessing to SYN scans.
-- Added SMB and FTP anonymous-access checks.
-- Added support for reading multiple targets from a file.
-- Added authorization checks for intrusive commands.
-
-**v1.0**
-- Initial implementation of the network testing commands.
-
-## Disclaimer
-
-NetToolKit is a learning project. It is intended for authorized security testing, personal labs, and educational use.
-
-Do not use it against networks or systems without permission.
+Feedback and bug reports are welcome. Please include the command you ran, the relevant output, and enough detail to reproduce the issue. Remove private addresses, credentials, tokens, and other sensitive information before sharing logs.
 
 ## Author
 
-**mx3**
-
-Web Penetration Testing | Bug Bounty | CTFs | Network Security
+**0x-mx3**  
+Python · Network Security · Web Penetration Testing · Bug Bounty · CTFs
 
 GitHub: [@0x-mx3](https://github.com/0x-mx3)
-
