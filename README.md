@@ -98,9 +98,9 @@ Do not use it against networks or systems without permission.
 
 ## Author
 
-**Mohammed**
+**mx3**
 
 Web Penetration Testing | Bug Bounty | CTFs | Network Security
 
-GitHub: [@mohmad20081429-a11y](https://github.com/mohmad20081429-a11y)
+GitHub: [@0x-mx3](https://github.com/0x-mx3)
 
